@@ -189,7 +189,7 @@ Principle: revert data the prover does not track is made **unconstrained** inste
 | All controls | OK | OK | OK | OK |
 
 - With both patches, the `*_correct` rules of the affected cases return counterexamples instead of being verified. This is the precision cost of the havoc approach: the revert data is now unconstrained.
-- `RevertData.conf` uses `loop_iter: 3` and `optimistic_loop: true` (needed for the OpenZeppelin 5.7.0 copy loop). `Forwarder51`, `Requirer` and `Rejecter` were also run without these options on the cloud and failed the same way, and every affected rule becomes satisfiable with the fix under the same options, so loop handling does not explain the failures.
+- `RevertData.conf` uses `loop_iter: 3` and `optimistic_loop: true` (needed for the OpenZeppelin 5.7.0 copy loop). `BranchProbe.conf` (cause 1 isolated) uses neither option. Without them, `Forwarder51`, `Requirer` and `Rejecter` fail the same way on the cloud, and `RequirerInside` fails the same way on the unpatched local build, with the `RequireLiteral` control satisfiable. `Forwarder57` was not rerun: its copy loop does not finish without these options. With the patches, every affected rule becomes satisfiable under the same options. Loop handling therefore does not explain the failures.
 - Prover unit tests run with both fixes: `analysis.PointsToTest*` and `optimizer.*` pass (21 tests). `analysis.icfg.BasicCallResolutionTest` fails 83/83 identically with and without the fix because its Solidity fixtures are not available in the test environment. The full test suite was not run.
 
 ## Reproduce
