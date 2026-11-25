@@ -11,7 +11,7 @@ Not affected: literal messages (`require(ok, "BAD")`), value-only custom errors 
 
 This repository contains minimal reproductions with controls, the location of both causes in the prover source, and two small patches that confirm each cause on a local build. The patches are fix ideas, not proposed final fixes.
 
-**Versions:** Certora Prover 8.20.3 (certora-cli 8.20.3 on the cloud, and a local build of the open-source repository at commit `4ef546d`, "26.10.26 Release 8.20.3"), solc 0.8.24 (`BranchProbe.conf` without the optimizer, `RevertData.conf` with `solc_optimize: 200`), OpenZeppelin Contracts 5.1.0 and 5.7.0 from npm. The cloud prover and the unpatched local build give identical results on every rule below.
+**Versions:** Certora Prover 8.20.3 (certora-cli 8.20.3 on the cloud, and a local build of the open-source repository at commit `4ef546d`, "26.10.26 Release 8.20.3"), solc 0.8.24 (`BranchProbe.conf` without the optimizer, `RevertData.conf` with `solc_optimize: 200`), OpenZeppelin Contracts 5.1.0 and 5.7.0 from npm. The confs call `solc` from `PATH`, which must be 0.8.24 (the contracts pin `pragma solidity 0.8.24`). The cloud prover and the unpatched local build give identical results on every rule below.
 
 ## Why this matters
 
@@ -53,7 +53,7 @@ Paths are under `src/main/kotlin/` at commit `4ef546d`.
 
 - `analysis/pta/PointsToAnalysis.kt:866-867`: the points-to analysis returns no state for blocks in `revertBlocks`, i.e. it does not analyse them.
 - `analysis/RevertBlockAnalysis.kt:38-50`: `revertBlocks` are blocks that contain a `RevertCmd`, blocks with a predecessor ending in `RevertCmd`, `ReturnCmd` or `ReturnSymCmd`, and blocks whose single successor contains a `RevertCmd`.
-- `optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`: the `RevertCmd` read (line 956), memory accesses in `revertBlocks` (lines 1022, 1049) and the `RevertCmd` base (line 1440) are all assigned to one synthetic points-to set, `revertSet` (line 927). Memory is then split into one bytemap per partition.
+- `optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`: the `RevertCmd` read (line 956) and memory accesses in `revertBlocks` (lines 1022, 1049) are all assigned to one synthetic points-to set, `revertSet` (line 927). Memory is then split into one bytemap per partition, and the `RevertCmd` base is rewritten to its partition (line 1440). `revertSet` is also passed to `processInternalCalls` (line 1226), where its partition serves as the unsplit memory for internal-function values (line 847); that use is not involved here.
 
 **Effect:** a write performed before control reaches `revertBlocks` goes to the partition of its object. The `REVERT` reads the `revertSet` partition, which contains only writes made inside `revertBlocks` and is otherwise zero. In the pre-solver TAC of `Callee` mode 0, the returndata is `LongStore(..., tacMCANON0!!26, 0xa0, len)`, where `tacMCANON0!!26 := MapDefinition(_ -> 0x0)`, and the store of `revertWord` is absent.
 
@@ -98,7 +98,7 @@ These patches are minimal changes that confirm each cause: applying them makes e
 
 Principle: revert data the prover does not track is made **unconstrained** instead of zero or empty. This over-approximates: it can add counterexamples, but it cannot remove executions. The cost is precision: rules about the exact revert data (`*_correct`) get counterexamples. A better fix for cause 1 is probably to have the points-to analysis track revert blocks, so the `REVERT` reads the real partition of its pointer, as `RETURN` already does. Alternatives are listed in [`fix-recommendations/README.md`](fix-recommendations/README.md).
 
-- **Fix 1** (`optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`, inserted after line 1343): if any access uses `revertSet`, add a `PartitionFence` for the `revertSet` partition on every edge from a block outside `revertBlocks` into one inside it. `MemoryPartition` turns each fence into a havoc of that partition. Writes inside `revertBlocks` remain precise. Patch: `fix-recommendations/fix1-revert-partition-havoc.patch`.
+- **Fix 1** (`optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`, inserted after line 1344, the end of the `partitionAt` definition, before the comment at line 1346): if any access uses `revertSet`, add a `PartitionFence` for the `revertSet` partition on every edge from a block outside `revertBlocks` into one inside it. `MemoryPartition` turns each fence into a havoc of that partition. Writes inside `revertBlocks` remain precise. Patch: `fix-recommendations/fix1-revert-partition-havoc.patch`.
 - **Fix 2** (`optimizer/RevertStringsOptimizer.kt`, replacing lines 80-82): the consolidated block havocs memory and a fresh size variable, then reverts with `revert(0, size)`. Patch: `fix-recommendations/fix2-consolidated-revert-havoc.patch`.
 
 `fix.patch` contains both (+50 / -2 lines).
@@ -121,7 +121,7 @@ Principle: revert data the prover does not track is made **unconstrained** inste
 
 ## Reproduce
 
-Cloud (requires `CERTORAKEY`):
+Cloud (requires `CERTORAKEY`, and solc 0.8.24 on `PATH` as `solc`):
 
 ```bash
 npm install
@@ -129,9 +129,10 @@ certoraRun certora/confs/BranchProbe.conf
 certoraRun certora/confs/RevertData.conf
 ```
 
-Local build, unpatched or patched (requires JDK 19+, and z3 and cvc5 on `PATH`):
+Local build, unpatched or patched (requires JDK 19+, Python 3, and solc 0.8.24, z3 and cvc5 on `PATH`). The commands can be run from any directory:
 
 ```bash
+(cd /path/to/this/repo && npm install)
 git clone https://github.com/Certora/CertoraProver && cd CertoraProver
 git checkout 4ef546d
 git apply /path/to/this/repo/fix.patch                     # omit for the unpatched baseline

@@ -93,7 +93,7 @@ Nearby prover unit tests (`analysis.PointsToTest*`, `optimizer.*`) pass with bot
 ## Workarounds for spec writers until fixed
 
 - Do not rely on "verified" for properties that depend on revert content (low-level calls that read error bytes, `try/catch` on reasons, forwarded errors).
-- In mocks, build revert data after the last branch and use a single fixed-length revert:
+- In mocks, write the revert data after the last branch, so the write and the `REVERT` are in the same block (the length may be symbolic):
 
 ```solidity
 // affected: data written, then a branch, then the revert
