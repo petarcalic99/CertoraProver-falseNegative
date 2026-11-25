@@ -28,6 +28,38 @@ The attacker's signer contract always reverted with data starting with `0x1626ba
 
 This issue was found while verifying that pattern. The rule "a queued transaction implies the signer approved the hash" was reported verified against a signer mock that reverts with prover-chosen data using the shape of `Callee` mode 0 below. A Foundry test of the same mock (not included in this repository) shows the rule is violated on the EVM.
 
+## The failing experiment
+
+The smallest reproduction is `Callee` mode 0 in `src/BranchProbe.sol`, which has the shape of the original signer mock, and `Caller.probe()`, which mirrors the Zodiac check:
+
+```solidity
+// Callee.f(), mode 0 (lines 12-16): revertWord and revertLength are storage, so the prover may choose them
+bytes memory reason = abi.encodePacked(revertWord);    // 1. write the revert data to allocated memory
+uint256 len = revertLength > 32 ? 32 : revertLength;   // 2. branch
+assembly { revert(add(reason, 32), len) }              // 3. revert with that data
+
+// Caller.probe() (line 62): low-level call, success flag ignored
+(ok, rd) = address(c).staticcall(abi.encodeWithSelector(Callee.f.selector));
+magic = bytes4(rd) == 0x1626ba7e;
+```
+
+The rule `m0_magic_observable` in `certora/specs/BranchProbe.spec` asks whether the call can fail with data that starts with the magic value:
+
+```cvl
+rule m0_magic_observable(env e) {
+    require callee.mode() == 0;
+    bool ok; uint256 n; bool mg;
+    ok, n, mg = probe(e);
+    satisfy !ok && mg;
+}
+```
+
+- **EVM:** reachable. Set `revertWord = 0x1626ba7e…` and `revertLength >= 4`.
+- **Prover:** reported unsatisfiable. This is the false negative: the caller is modelled as receiving zeros.
+- **Same mode, `m0_length_correct`:** passes, so the length is modelled correctly and only the content is lost.
+
+Moving the write after the branch (mode 4), or removing the branch (mode 1), makes the rule satisfiable. The same kind of failure appears in ordinary Solidity, such as a computed `require` message or OpenZeppelin 5.1.0 `Address.functionCall`. Those cases are in suite 2 below.
+
 ## Repository contents
 
 | Path | Content |
