@@ -18,6 +18,7 @@ Verified on certora-cli 8.20.3 (cloud) and on a local build of Certora Prover 8.
 | `certora/confs/*.conf` | Cloud configs; `_no*` variants pass `-disabledTransformations` (no observed effect on the cloud, inconclusive) |
 | `scripts/run_local.sh` | Run a conf against a locally built prover jar |
 | `fix.patch` | Prototype fix against Certora Prover 8.20.3: havoc instead of zero/empty revert data |
+| `fix-recommendations/` | Fix proposals explained, one patch per bug, alternatives, regression tests, spec workarounds |
 
 ## Results
 
