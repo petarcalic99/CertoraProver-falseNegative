@@ -4,6 +4,23 @@ Certora Prover 8.20.3 models revert data that a caller can observe on the EVM as
 
 Checked on certora-cli 8.20.3 (cloud) and on a local build of Certora Prover 8.20.3, with solc 0.8.24. The cloud prover and the unpatched local build give identical results.
 
+## Why this matters
+
+This is a **false negative**: the prover says "verified" for a property that is violated. A false positive (a spurious counterexample) costs review time; a false negative gives false assurance, which is the one failure a verification tool must not have.
+
+It hits exactly the properties where the **content** of a failed call matters, not just whether the call succeeded: code that reads error bytes from a low-level call, decodes a custom error in `try/catch`, or forwards another contract's error. Rules about *whether* a call reverts are not affected.
+
+That class of property is security-critical in practice. On June 1, 2026, the Zodiac Delay Modifier v1.1.0 was exploited against Gnosis Pay users for about $265K ([Verichains](https://blog.verichains.io/p/gnosis-pay-exploit-the-devs-discovered), [Ante incident report](https://docs.ante.org/june-2026-zodiac-delay-roles-module-exploit-incident-report)). Its ERC-1271 signature check ignored the `staticcall` success flag and only compared the first four bytes of the returned data with the magic value `0x1626ba7e`:
+
+```solidity
+(, bytes memory returnData) = signer.staticcall(abi.encodeWithSelector(IERC1271.isValidSignature.selector, hash, signature));
+return bytes4(returnData) == 0x1626ba7e;   // success flag ignored
+```
+
+The attacker routed the check to a contract that always **reverted** with data starting with `0x1626ba7e`; the revert data was read as a valid signature, and the attacker could queue transactions on victims' Delay modules.
+
+This bug was found while formally verifying exactly that pattern. A rule such as "a queued transaction implies the signer approved it", checked against a signer mock that builds its revert data dynamically (our `Callee`, mode 0), is reported **verified** by Certora Prover 8.20.3, while the same mock breaks the rule on the EVM (confirmed with a Foundry test). In other words, formal verification could have given a clean result for the very flaw that was exploited.
+
 ## What is in this repository
 
 - **Proofs of concept** (`src/`, `certora/`): contracts that revert with data the prover is free to choose, a caller that reads that data, and rules asking whether the caller can see it. On the EVM it always can.
