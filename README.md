@@ -40,16 +40,53 @@ This issue was found while verifying that pattern. The rule "a queued transactio
 | `fix-recommendations/` | Each fix idea as a separate patch, rationale, alternatives, regression-test and workaround suggestions |
 | `scripts/run_local.sh` | Runs a configuration against a locally built prover jar |
 
-## Rules
+## How the tests work
 
-Each case has two rules over a caller that performs a low-level call, ignores the success flag, and returns `(ok, revert-data length, a payload word)`:
+Every test follows the same idea. A contract reverts with data taken from its own storage, so the prover may choose any value for it. A caller makes a low-level call, ignores the success flag (as the Zodiac check did), and reads the revert data. On the EVM the caller always receives the stored value. If the prover says the caller can never receive it, the prover has lost the revert data.
 
-- `*_observable` (`satisfy`): the caller can observe the real payload, which is a value the prover chooses through callee storage. On the EVM this is always reachable. **FAIL here is the false negative.**
-- `*_correct` (`assert`): whenever the call fails, the payload equals that storage value. On the EVM this always holds.
+There are two test suites.
+
+### Suite 1: `BranchProbe`, isolates cause 1
+
+`src/BranchProbe.sol` contains two contracts:
+
+- `Callee.f()` (line 11) always reverts with the 32-byte storage word `revertWord`. The storage variable `mode` selects one of eight ways to write that word to memory and revert with it. The modes differ in one thing at a time, so comparing them shows what triggers the bug.
+- `Caller.probe()` (line 62) calls `Callee.f()` with `staticcall`, ignores the success flag, and returns whether the call failed, the revert-data length, and whether the data starts with the ERC-1271 magic value `0x1626ba7e`. It mirrors the Zodiac check.
+
+| Mode | Lines | Where the word is written | Branch between write and `REVERT`? | Revert size | Result |
+|---|---|---|---|---|---|
+| 0 | 12-16 | allocated memory (`abi.encodePacked`) | yes (`? :`) | symbolic | **FAIL**, the original mock's shape |
+| 1 | 17-20 | allocated memory (`abi.encodePacked`) | no | 32 | OK |
+| 2 | 21-25 | scratch area (address 0) | no, write and `REVERT` in one block | symbolic | OK |
+| 3 | 26-30 | allocated memory (raw `mstore`) | no, write and `REVERT` in one block | symbolic | OK |
+| 4 | 31-35 | allocated memory (`abi.encodePacked`) | no, the branch comes before the write | symbolic | OK |
+| 5 | 36-42 | allocated memory (raw `mstore`) | yes (`? :`) | symbolic | **FAIL** |
+| 6 | 43-47 | allocated memory (`abi.encodePacked`) | yes (unrelated `if`) | 32 | **FAIL** |
+| 7 | 48-54 | scratch area (address 0) | yes (`? :`) | symbolic | OK, not explained (see cause 1) |
+
+The spec `certora/specs/BranchProbe.spec` has two rules per mode:
+
+- `m<N>_magic_observable` (`satisfy`): the call fails and the data starts with the magic value. On the EVM this is reachable by storing the magic value in `revertWord`. **FAIL here is the false negative.**
+- `m<N>_length_correct` (`assert`): the revert-data length is the one the callee used. It passes in every mode, which shows the length is modelled correctly and only the content is lost.
+
+### Suite 2: `RevertData`, real-world patterns for both causes
+
+`src/Targets.sol` contains one contract per common way Solidity code produces or forwards revert data:
+
+- **Forwarding another contract's revert.** `Inner.fail()` (line 8) reverts with the custom error `Code(word)`, where `word` is a storage value. `Forwarder51` (19) and `Forwarder57` (28) call it through OpenZeppelin `Address.functionCall`, versions 5.1.0 and 5.7.0, which re-throw the inner revert data. `ManualBubble` (72) and `CopyBubble` (84) re-throw it with hand-written code in two different shapes.
+- **Reverting with own data.** `Requirer` (37), `Rejecter` (48), `RequirerInside` (101), `RequireLiteral` (113) and `ValueRejecter` (60) revert when the storage flag `allowed` is false. Each uses a different kind of message or error built from the storage word `tag`.
+- **The caller.** `Observer` (122) calls each target and returns whether the call failed, the revert-data length, and the 32-byte word where the payload sits in the revert data. There is one `probe<Target>()` function per target (lines 144-181).
+
+The spec `certora/specs/RevertData.spec` has two rules per target:
+
+- `<target>_payload_observable` (`satisfy`): the call fails and the caller sees the stored value. On the EVM this is always reachable. **FAIL here is the false negative.**
+- `<target>_payload_correct` (`assert`): whenever the call fails, the caller sees the stored value. On the EVM this always holds.
 
 ## Cause 1: the revert reads a memory partition that was never written
 
-Paths are under `src/main/kotlin/` at commit `4ef546d`.
+**In short.** To make solving faster, the prover splits memory into separate regions, one per memory object it can track. Code on the way to a revert is not analysed: all its memory accesses, and the `REVERT` itself, use one special region. Data written to allocated memory *before* that code, for example before an `if`, is stored in its object's region. The `REVERT` reads the special region, which holds only writes made inside that code, so it gets zeros instead of the data.
+
+**Where in the prover** (paths under `src/main/kotlin/` at commit `4ef546d`):
 
 - `analysis/pta/PointsToAnalysis.kt:866-867`: the points-to analysis returns no state for blocks in `revertBlocks`, i.e. it does not analyse them.
 - `analysis/RevertBlockAnalysis.kt:38-50`: `revertBlocks` are blocks that contain a `RevertCmd`, blocks with a predecessor ending in `RevertCmd`, `ReturnCmd` or `ReturnSymCmd`, and blocks whose single successor contains a `RevertCmd`.
@@ -57,7 +94,7 @@ Paths are under `src/main/kotlin/` at commit `4ef546d`.
 
 **Effect:** a write performed before control reaches `revertBlocks` goes to the partition of its object. The `REVERT` reads the `revertSet` partition, which contains only writes made inside `revertBlocks` and is otherwise zero. In the pre-solver TAC of `Callee` mode 0, the returndata is `LongStore(..., tacMCANON0!!26, 0xa0, len)`, where `tacMCANON0!!26 := MapDefinition(_ -> 0x0)`, and the store of `revertWord` is absent.
 
-**Reproductions:**
+**Reproductions** (suite 1 modes from the table above, plus one suite 2 target):
 
 | Case | Pattern | `*_observable` |
 |---|---|---|
@@ -74,12 +111,16 @@ Mode 6 shows the size is irrelevant; mode 4 shows a symbolic size alone is fine.
 
 ## Cause 2: multi-block revert code is replaced by `revert(0, 0)`
 
+**In short.** To save solver work, the prover replaces any stretch of code that can only end in a revert, and spans several basic blocks, with a plain `revert(0, 0)`. The revert data is discarded. Encoding a dynamic message or error, or re-throwing another call's revert data, usually spans several blocks.
+
+**Where in the prover:**
+
 - `optimizer/RevertStringsOptimizer.kt:39-91`: a block is consolidated if every sink reachable from it is a `BENIGN` revert, none of its predecessors has that property, it has successors, and it is not a root. Its incoming edges are redirected to a new block containing `revert(0, 0)` (line 81).
 - `scene/ContractClass.kt:439`: the pass runs for every method unless equivalence checking is enabled. The comment there says it causes "spurious mismatches in revert reasons".
 
 **Effect:** the revert data of any revert path that spans more than one block becomes empty (length 0). Solidity's encoding of dynamic revert data (copy loops, length checks) spans several blocks; literal messages and value-only custom errors are encoded in one block.
 
-**Reproductions** (`src/Targets.sol`, rules in `certora/specs/RevertData.spec`):
+**Reproductions** (suite 2, `src/Targets.sol`; the number is the contract's line):
 
 | Contract (line) | Pattern | `*_observable` |
 |---|---|---|
