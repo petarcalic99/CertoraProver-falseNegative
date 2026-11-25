@@ -44,6 +44,8 @@ Verified on certora-cli 8.20.3 (cloud) and on a local build of Certora Prover 8.
 1. `OptimizeBasedOnPointsToAnalysis.groupMemoryAccess`: when the synthetic revert partition is used, add a partition fence (havoc) on every edge entering the revert blocks.
 2. `RevertStringsOptimizer`: the consolidated revert havocs memory and reverts with an unconstrained size instead of `revert(0, 0)`.
 
+Regression check (local, patched): `analysis.PointsToTest*` and `optimizer.*` pass (21 tests). `analysis.icfg.BasicCallResolutionTest` fails 83/83 identically with and without the patch (its Solidity fixtures are not found in this environment), so it is not evidence either way. The full test suite was not run.
+
 Build and run locally:
 
 ```bash
