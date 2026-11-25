@@ -1,64 +1,98 @@
 # Certora Prover false negative: lost revert data
 
-Proofs of concept for a soundness bug in Certora Prover 8.20.3: revert data that a caller can observe on the EVM is modelled as zeros or as empty, so rules that depend on revert data can be falsely verified.
+Certora Prover 8.20.3 models revert data that a caller can observe on the EVM as all zeros or as empty. Any rule that depends on what a failed call returns can therefore be reported as **verified when it is violated**, with no warning. This repository proves it with small contracts and specs, locates the two causes in the prover source, and provides a tested prototype fix.
 
-Verified on certora-cli 8.20.3 (cloud) and on a local build of Certora Prover 8.20.3, with solc 0.8.24. The cloud prover and the local baseline build give identical results.
+Checked on certora-cli 8.20.3 (cloud) and on a local build of Certora Prover 8.20.3, with solc 0.8.24. The cloud prover and the unpatched local build give identical results.
 
-## Two mechanisms
+## What is in this repository
 
-1. **Memory partitioning** (`optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`): the REVERT and all memory accesses in "revert blocks" use one synthetic partition (`revertSet`). Data written before a branch lives in another partition, so the REVERT reads all-zero memory. Seen as correct length, zero content.
-2. **Revert-strings consolidation** (`optimizer/RevertStringsOptimizer.kt`, always on outside equivalence checking): multi-block code that can only revert is replaced by `revert(0, 0)`. Seen as empty revert data.
+- **Proofs of concept** (`src/`, `certora/`): contracts that revert with data the prover is free to choose, a caller that reads that data, and rules asking whether the caller can see it. On the EVM it always can.
+- **The fix** (`fix.patch`): a patch to the Certora Prover source that removes both causes.
+- **Fix recommendations** (`fix-recommendations/`): the proposals explained in detail, one patch per cause, alternatives, regression-test ideas, and workarounds for spec writers.
+- **Tooling** (`scripts/run_local.sh`, `certora/confs/`): run the PoCs on the Certora cloud or on a locally built prover, with or without the fix.
 
-## Layout
+## The bug
 
-| Path | What |
-|---|---|
-| `src/BranchProbe.sol`, `certora/specs/BranchProbe.spec` | Minimal callee with 8 modes isolating "write, then branch, then REVERT" (mechanism 1) |
-| `src/Targets.sol`, `certora/specs/RevertData.spec` | Plain-Solidity patterns: OZ 5.1.0 `Address.functionCall`, `require(cond, msg)`, custom error with a `bytes` argument, controls |
-| `certora/confs/*.conf` | Cloud configs; `_no*` variants pass `-disabledTransformations` (no observed effect on the cloud, inconclusive) |
-| `scripts/run_local.sh` | Run a conf against a locally built prover jar |
-| `fix.patch` | Prototype fix against Certora Prover 8.20.3: havoc instead of zero/empty revert data |
-| `fix-recommendations/` | Fix proposals explained, one patch per bug, alternatives, regression tests, spec workarounds |
+There are two independent causes. Both are optimizations that, when they do not track the revert data, replace it with zero or empty data instead of treating it as unknown. Common Solidity patterns hit both at once.
 
-## Results
+### Cause 1: revert code reads a memory region nobody wrote
 
-`observable` rules ask "can the caller see the real revert payload?" (true on the EVM). FAIL means the prover says no, i.e. the false negative. Columns: baseline 8.20.3, fix 1 only, fix 2 only, both fixes (`fix.patch`), all local builds.
+**In the prover** (paths under `src/main/kotlin/` of Certora Prover 8.20.3):
 
-| Case | Baseline | Fix 1 only | Fix 2 only | Both |
+- `analysis/pta/PointsToAnalysis.kt:866`: the pointer analysis skips "revert blocks" entirely.
+- `analysis/RevertBlockAnalysis.kt:38-50`: "revert blocks" means only the `REVERT` block and the blocks directly in front of it.
+- `optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`: every memory access in revert blocks, and the `REVERT` read itself, is put in one synthetic region `revertSet` (line 927; uses at 956, 1022, 1049, 1440). Memory is then split into separate maps per region.
+
+**Effect:** data written before a branch (`if`, `require`, `? :`) lands in another region, so the `REVERT` reads the revert region's initial all-zero contents. The revert length stays correct; the content is zeros.
+
+**In our files:**
+
+- `src/BranchProbe.sol`, contract `Callee`: mode 0 (line 16) writes the buffer, branches on the length, then reverts. Modes 5 and 6 vary this; modes 1-4 and 7 are controls.
+- `certora/specs/BranchProbe.spec`: `m0_magic_observable` fails (the caller can never see the magic value), while `m0_length_correct` passes.
+- `src/Targets.sol`, contract `ManualBubble` (line 72): plain error forwarding, `if (!ok) revert(add(rd, 32), mload(rd))`. Rule `manualBubble_payload_observable` in `certora/specs/RevertData.spec` fails.
+
+### Cause 2: multi-block revert code is replaced by `revert(0, 0)`
+
+**In the prover:**
+
+- `optimizer/RevertStringsOptimizer.kt:66-91`: any code region that can only end in a revert and spans several blocks is replaced by one block doing `revert(0, 0)` (line 81).
+- `scene/ContractClass.kt:439`: the pass is always on except in equivalence checking, where the code comments that it causes "spurious mismatches in revert reasons".
+
+**Effect:** the revert data becomes empty (length 0). Dynamic error data is affected, because the compiler's encoding code spans several blocks: computed strings, `bytes` arguments, and error forwarding with a length check. Literal messages and value-only errors compile to one block and are safe.
+
+**In our files** (`src/Targets.sol`, rules in `certora/specs/RevertData.spec`):
+
+| Contract (line) | Pattern | Failing rule |
+|---|---|---|
+| `Forwarder51` (19) | OpenZeppelin 5.1.0 `Address.functionCall` error forwarding | `f51_payload_observable` |
+| `Requirer` (37) | `require(allowed, reason)` with `reason` built before | `require_payload_observable` |
+| `Rejecter` (48) | `revert Rejected(data)` with `bytes data` built before | `reject_payload_observable` |
+| `RequirerInside` (101) | message built inside the `if`, then `revert(string)` | `requireInside_payload_observable` |
+
+Controls that pass: `CopyBubble` (84), `RequireLiteral` (113), `ValueRejecter` (60). `Observer` (122) is the caller; each `probe*` function returns `(ok, length, payload word)`.
+
+## The fixes
+
+Principle: when the prover does not know the revert data, it must treat it as **"could be anything"**, never as zero or empty. That is sound: it can add counterexamples, but it can never hide a real execution.
+
+**Fix 1: reset the revert region on entry** (`optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`, inserted before line 1347). When the synthetic revert region is used, a havoc (reset to arbitrary contents) is placed on every edge that enters the revert blocks. Writes inside the revert code stay exact; data written before it becomes unknown instead of zero. This reuses the prover's existing "partition fence" mechanism. In this repo: `fix-recommendations/fix1-revert-partition-havoc.patch`.
+
+**Fix 2: consolidated reverts carry arbitrary data** (`optimizer/RevertStringsOptimizer.kt`, replacing line 81). The optimization is kept, but the replacement block reverts with arbitrary memory and an arbitrary length instead of `revert(0, 0)`. In this repo: `fix-recommendations/fix2-consolidated-revert-havoc.patch`.
+
+Both fixes together are `fix.patch` (about 50 lines). Details, code snippets and alternatives are in [`fix-recommendations/README.md`](fix-recommendations/README.md).
+
+### Results
+
+`*_observable` rules ask "can the caller see the real revert payload?", which is always true on the EVM. FAIL is the false negative. All columns are local builds of 8.20.3.
+
+| Case | Unpatched | Fix 1 only | Fix 2 only | Both |
 |---|---|---|---|---|
-| BranchProbe m0, m5, m6: write, branch, REVERT | FAIL | OK | FAIL | OK |
-| BranchProbe m1-m4, m7: no branch, branch first, scratch space | OK | OK | OK | OK |
-| Hand-written bubbling `if (!ok) revert(add(rd,32), mload(rd))` | FAIL | OK | FAIL | OK |
-| OZ 5.1.0 `Address.functionCall` bubbling | FAIL | FAIL | FAIL | OK |
-| `require(cond, msg)`, msg built before | FAIL | FAIL | FAIL | OK |
-| `revert(string)`, msg built inside the `if` | FAIL | FAIL | FAIL | OK |
-| `revert Rejected(bytes)`, data built before | FAIL | FAIL | FAIL | OK |
-| OZ 5.7.0 `functionCall` (inner call unresolved, AUTO summary) | FAIL | FAIL | OK | OK |
-| Controls: copy-then-revert, `require(cond, "BAD")`, `revert RejectedValue(bytes32)` | OK | OK | OK | OK |
+| `Callee` modes 0, 5, 6: write, branch, revert | FAIL | OK | FAIL | OK |
+| `Callee` modes 1-4, 7 (controls) | OK | OK | OK | OK |
+| `ManualBubble`: hand-written error forwarding | FAIL | OK | FAIL | OK |
+| `Forwarder51`, `Requirer`, `Rejecter`, `RequirerInside` | FAIL | FAIL | FAIL | OK |
+| `Forwarder57`: OZ 5.7.0, inner call unresolved by the prover | FAIL | FAIL | OK | OK |
+| `CopyBubble`, `RequireLiteral`, `ValueRejecter` (controls) | OK | OK | OK | OK |
 
-- Plain Solidity needs both fixes: the revert-strings pass empties the data, and the partition pass zeroes whatever the REVERT reads.
-- With the fixes, the matching `_correct` rules return counterexamples instead of being verified: the fix over-approximates (revert data becomes arbitrary), which is sound but can add spurious counterexamples for specs that check revert data.
-- The `-disabledTransformations` cloud runs (`*_no*.conf`) changed nothing; the option did not appear to reach these passes, so they are not used as evidence.
-
-## Fix (`fix.patch`)
-
-1. `OptimizeBasedOnPointsToAnalysis.groupMemoryAccess`: when the synthetic revert partition is used, add a partition fence (havoc) on every edge entering the revert blocks.
-2. `RevertStringsOptimizer`: the consolidated revert havocs memory and reverts with an unconstrained size instead of `revert(0, 0)`.
-
-Regression check (local, patched): `analysis.PointsToTest*` and `optimizer.*` pass (21 tests). `analysis.icfg.BasicCallResolutionTest` fails 83/83 identically with and without the patch (its Solidity fixtures are not found in this environment), so it is not evidence either way. The full test suite was not run.
-
-Build and run locally:
-
-```bash
-cd CertoraProver && git apply ../fix.patch
-export CERTORA=$HOME/certora-build && ./gradlew assemble    # needs JDK 19+, z3 and cvc5 on PATH
-scripts/run_local.sh certora/confs/RevertData.conf $CERTORA/emv.jar /tmp/run-fixed
-```
+- Plain Solidity needs both fixes: cause 2 empties the data and cause 1 zeroes whatever the revert reads.
+- With the fixes, the `*_correct` rules return counterexamples instead of being verified, because the revert data is now arbitrary. That is sound but less precise.
+- The nearby prover unit tests (`analysis.PointsToTest*`, `optimizer.*`, 21 tests) pass with the fix. `analysis.icfg.BasicCallResolutionTest` fails 83/83 identically with and without it (its Solidity fixtures are missing in this environment). The full suite was not run.
+- The `certora/confs/*_no*.conf` runs try to switch the two passes off with `-disabledTransformations`; on the cloud they changed nothing, so they are not used as evidence.
 
 ## Reproduce
+
+On the Certora cloud (needs `CERTORAKEY`):
 
 ```bash
 npm install
 certoraRun certora/confs/BranchProbe.conf
 certoraRun certora/confs/RevertData.conf
+```
+
+On a locally built prover, with or without the fix:
+
+```bash
+cd CertoraProver && git apply ../fix.patch          # skip for the unpatched baseline
+export CERTORA=$HOME/certora-build && ./gradlew assemble   # needs JDK 19+, z3 and cvc5 on PATH
+scripts/run_local.sh certora/confs/RevertData.conf $CERTORA/emv.jar /tmp/run-fixed
 ```
