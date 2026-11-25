@@ -1,0 +1,27 @@
+{
+  "name": "certoraprover-falsenegative",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/petarcalic99/certoraprover-falsenegative.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/petarcalic99/certoraprover-falsenegative/issues"
+  },
+  "homepage": "https://github.com/petarcalic99/certoraprover-falsenegative#readme",
+  "dependencies": {
+    "oz51": "npm:@openzeppelin/contracts@^5.1.0",
+    "oz57": "npm:@openzeppelin/contracts@^5.7.0"
+  }
+}
