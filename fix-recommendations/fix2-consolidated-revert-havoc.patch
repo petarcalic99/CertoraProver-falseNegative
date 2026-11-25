@@ -1,0 +1,41 @@
+diff --git a/src/main/kotlin/optimizer/RevertStringsOptimizer.kt b/src/main/kotlin/optimizer/RevertStringsOptimizer.kt
+index 988aa04..e3776a0 100644
+--- a/src/main/kotlin/optimizer/RevertStringsOptimizer.kt
++++ b/src/main/kotlin/optimizer/RevertStringsOptimizer.kt
+@@ -25,6 +25,10 @@ import vc.data.CoreTACProgram
+ import vc.data.TACCmd
+ import vc.data.TACKeyword
+ import vc.data.TACRevertType
++import analysis.CommandWithRequiredDecls
++import analysis.merge
++import datastructures.stdcollections.*
++import tac.Tag
+ import java.util.stream.Collectors
+ 
+ /**
+@@ -77,8 +81,23 @@ object RevertStringsOptimizer {
+             return code // nothing to do
+         }
+ 
+-        val revert = simplifyRevert(
+-            TACCmd.EVM.EVMRevertCmd(TACSymbol.lift(0), TACSymbol.lift(0), TACRevertType.BENIGN, TACKeyword.MEMORY.toVar())
++        /*
++         * Soundness: the consolidated subgraphs compute the revert data (e.g. an encoded `Error(string)` or a bubbled
++         * revert reason). Reverting with *empty* data would be an under-approximation: callers that inspect revert data
++         * (low-level calls, try/catch) would only ever see an empty reason, hiding real executions. Over-approximate
++         * instead: revert with unconstrained contents and an unconstrained size.
++         */
++        val consolidatedRevertSize = TACKeyword.TMP(Tag.Bit256, "consolidatedRevertSize")
++        val revert = CommandWithRequiredDecls<TACCmd.Simple>(
++            listOf<TACCmd.Simple>(
++                TACCmd.Simple.AssigningCmd.AssignHavocCmd(TACKeyword.MEMORY.toVar()),
++                TACCmd.Simple.AssigningCmd.AssignHavocCmd(consolidatedRevertSize)
++            ),
++            setOf(TACKeyword.MEMORY.toVar(), consolidatedRevertSize)
++        ).merge(
++            simplifyRevert(
++                TACCmd.EVM.EVMRevertCmd(TACSymbol.lift(0), consolidatedRevertSize, TACRevertType.BENIGN, TACKeyword.MEMORY.toVar())
++            )
+         )
+         val newBlockId =
+             patch.addBlock(
