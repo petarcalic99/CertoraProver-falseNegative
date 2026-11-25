@@ -1,6 +1,12 @@
 # Certora Prover false negative: lost revert data
 
-Certora Prover 8.20.3 models revert data that a caller can observe on the EVM as all zeros or as empty. Any rule that depends on what a failed call returns can therefore be reported as **verified when it is violated**, with no warning. This repository proves it with small contracts and specs, locates the two causes in the prover source, and provides a tested prototype fix.
+In specific code patterns, Certora Prover 8.20.3 models revert data that a caller can observe on the EVM as all zeros or as empty. A rule that depends on what such a failed call returns can then be reported as **verified when it is violated**, with no warning.
+
+The affected patterns are:
+- revert data **written to memory before a branch** (`if`, `require`, `? :`) and reverted with after it (cause 1);
+- **dynamic** revert data whose encoding spans several blocks: computed `string` messages, custom errors with `bytes` or `string` arguments, and forwarding another call's error (cause 2, no extra branch needed).
+
+Revert data is modelled correctly for literal messages (`require(ok, "BAD")`), value-only custom errors (`revert E(amount)`), and data written in the same block as the revert. The control cases in this repo show both sides. This repository proves it with small contracts and specs, locates the two causes in the prover source, and provides a tested prototype fix.
 
 Checked on certora-cli 8.20.3 (cloud) and on a local build of Certora Prover 8.20.3, with solc 0.8.24. The cloud prover and the unpatched local build give identical results.
 
