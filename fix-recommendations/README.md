@@ -1,6 +1,6 @@
 # Fix recommendations
 
-Certora Prover 8.20.3 models revert data that callers can observe as zeros or as empty. Two independent optimizations cause this, and each needs its own fix. Both fixes follow one principle: **when the prover does not know the revert data, it must treat it as "could be anything", never as "zero" or "empty".** Treating unknown data as zero hides real executions (unsound). Treating it as arbitrary can only add counterexamples (sound).
+In specific patterns (revert data written before a branch, or revert data whose encoding spans several blocks), Certora Prover 8.20.3 models revert data that callers can observe as zeros or as empty. Two independent optimizations cause this, and each needs its own fix. Both fixes follow one principle: **when the prover does not know the revert data, it must treat it as "could be anything", never as "zero" or "empty".** Treating unknown data as zero hides real executions (unsound). Treating it as arbitrary can only add counterexamples (sound).
 
 | | Fix 1 | Fix 2 |
 |---|---|---|
