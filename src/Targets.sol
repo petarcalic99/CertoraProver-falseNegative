@@ -24,7 +24,7 @@ contract Forwarder51 {
     }
 }
 
-/// Control for P1: OpenZeppelin 5.7.0 bubbles with returndatacopy immediately before revert.
+/// OpenZeppelin 5.7.0 bubbling (returndatacopy right before revert). Meant as a control, but affected by cause 2 (inner call unresolved).
 contract Forwarder57 {
     address public inner;
 
@@ -68,7 +68,7 @@ contract ValueRejecter {
 }
 
 /// P1b: hand-written bubbling, same shape as OZ 5.1.0 `_revert`: return data is copied into memory
-/// by the call, then `if (!ok)` branches, then the REVERT reads that memory (predicted: BUG).
+/// by the call, then `if (!ok)` branches, then the REVERT reads that memory (observed: BUG).
 contract ManualBubble {
     address public inner;
 

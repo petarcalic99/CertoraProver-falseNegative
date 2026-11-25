@@ -19,7 +19,7 @@ methods {
     function reqIn.tag() external returns (bytes32) envfree;
 }
 
-// ---------- P1: OpenZeppelin 5.1.0 Address.functionCall bubbling (predicted: BUG) ----------
+// ---------- P1: OpenZeppelin 5.1.0 Address.functionCall bubbling (observed: BUG) ----------
 rule f51_payload_correct(env e) {
     require e.msg.value == 0;
     bool ok; uint256 len; bytes32 w;
@@ -33,7 +33,7 @@ rule f51_payload_observable(env e) {
     satisfy !ok && inner.word() != to_bytes32(0) && w == inner.word();
 }
 
-// ---------- Control: OpenZeppelin 5.7.0 Address.functionCall (predicted: OK) ----------
+// ---------- Forwarder57: OpenZeppelin 5.7.0 Address.functionCall (observed: BUG, cause 2; inner call unresolved) ----------
 rule f57_payload_correct(env e) {
     require e.msg.value == 0;
     bool ok; uint256 len; bytes32 w;
@@ -47,7 +47,7 @@ rule f57_payload_observable(env e) {
     satisfy !ok && inner.word() != to_bytes32(0) && w == inner.word();
 }
 
-// ---------- P2: require(cond, message built before the branch) (predicted: BUG) ----------
+// ---------- P2: require(cond, message built before the branch) (observed: BUG) ----------
 rule require_payload_correct(env e) {
     require e.msg.value == 0;
     bool ok; uint256 len; bytes32 w;
@@ -61,7 +61,7 @@ rule require_payload_observable(env e) {
     satisfy !ok && req.tag() != to_bytes32(0) && w == req.tag();
 }
 
-// ---------- P3: custom error with a bytes argument built before the branch (predicted: BUG) ----------
+// ---------- P3: custom error with a bytes argument built before the branch (observed: BUG) ----------
 rule reject_payload_correct(env e) {
     require e.msg.value == 0;
     bool ok; uint256 len; bytes32 w;
@@ -75,7 +75,7 @@ rule reject_payload_observable(env e) {
     satisfy !ok && rej.tag() != to_bytes32(0) && w == rej.tag();
 }
 
-// ---------- Control: custom error with a value argument (predicted: OK) ----------
+// ---------- Control: custom error with a value argument (observed: OK) ----------
 rule valueReject_payload_correct(env e) {
     require e.msg.value == 0;
     bool ok; uint256 len; bytes32 w;
@@ -89,7 +89,7 @@ rule valueReject_payload_observable(env e) {
     satisfy !ok && vrej.tag() != to_bytes32(0) && w == vrej.tag();
 }
 
-// ---------- P1b: hand-written bubbling, buffer filled before `if (!ok)` (predicted: BUG) ----------
+// ---------- P1b: hand-written bubbling, buffer filled before `if (!ok)` (observed: BUG) ----------
 rule manualBubble_payload_correct(env e) {
     require e.msg.value == 0;
     bool ok; uint256 len; bytes32 w;
@@ -103,7 +103,7 @@ rule manualBubble_payload_observable(env e) {
     satisfy !ok && inner.word() != to_bytes32(0) && w == inner.word();
 }
 
-// ---------- Control: returndatacopy right before revert (predicted: OK) ----------
+// ---------- Control: returndatacopy right before revert (observed: OK) ----------
 rule copyBubble_payload_correct(env e) {
     require e.msg.value == 0;
     bool ok; uint256 len; bytes32 w;
