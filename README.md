@@ -9,7 +9,7 @@ Affected patterns:
 
 Not affected: literal messages (`require(ok, "BAD")`), value-only custom errors (`revert E(x)`), data written in the same basic block as the `REVERT`, and rules about *whether* a call reverts.
 
-This repository contains minimal reproductions with controls, the location of both causes in the prover source, and a prototype fix validated on a local build.
+This repository contains minimal reproductions with controls, the location of both causes in the prover source, and two small patches that confirm each cause on a local build. The patches are fix ideas, not proposed final fixes.
 
 **Versions:** Certora Prover 8.20.3 (certora-cli 8.20.3 on the cloud, and a local build of the open-source repository at commit `4ef546d`, "26.10.26 Release 8.20.3"), solc 0.8.24 (`BranchProbe.conf` without the optimizer, `RevertData.conf` with `solc_optimize: 200`), OpenZeppelin Contracts 5.1.0 and 5.7.0 from npm. The cloud prover and the unpatched local build give identical results on every rule below.
 
@@ -36,8 +36,8 @@ This issue was found while verifying that pattern. The rule "a queued transactio
 | `src/Targets.sol`, `certora/specs/RevertData.spec` | Plain-Solidity patterns for both causes, with controls |
 | `certora/confs/BranchProbe.conf`, `certora/confs/RevertData.conf` | Configurations used for the results below |
 | `certora/confs/*_no*.conf` | Attempts to disable the two passes with `-disabledTransformations`; no effect observed on the cloud, not used as evidence |
-| `fix.patch` | Prototype fix for both causes, against commit `4ef546d` |
-| `fix-recommendations/` | Each fix as a separate patch, rationale, alternatives, regression-test and workaround suggestions |
+| `fix.patch` | Both fix ideas combined, against commit `4ef546d`, used to confirm the causes |
+| `fix-recommendations/` | Each fix idea as a separate patch, rationale, alternatives, regression-test and workaround suggestions |
 | `scripts/run_local.sh` | Runs a configuration against a locally built prover jar |
 
 ## Rules
@@ -89,14 +89,16 @@ Mode 6 shows the size is irrelevant; mode 4 shows a symbolic size alone is fine.
 
 `Forwarder51`, `Requirer`, `Rejecter` and `RequirerInside` are affected by both causes (see the results table).
 
-## Fix
+## Fix ideas
 
-Principle: revert data the prover does not track is made **unconstrained** instead of zero or empty. This over-approximates: it can add counterexamples, but it cannot remove executions.
+These patches are minimal changes that confirm each cause: applying them makes every affected rule behave as on the EVM. They are ideas for a fix, not a proposal for how Certora should fix it.
+
+Principle: revert data the prover does not track is made **unconstrained** instead of zero or empty. This over-approximates: it can add counterexamples, but it cannot remove executions. The cost is precision: rules about the exact revert data (`*_correct`) get counterexamples. A better fix for cause 1 is probably to have the points-to analysis track revert blocks, so the `REVERT` reads the real partition of its pointer, as `RETURN` already does. Alternatives are listed in [`fix-recommendations/README.md`](fix-recommendations/README.md).
 
 - **Fix 1** (`optimizer/OptimizeBasedOnPointsToAnalysis.kt`, `groupMemoryAccess`, inserted after line 1343): if any access uses `revertSet`, add a `PartitionFence` for the `revertSet` partition on every edge from a block outside `revertBlocks` into one inside it. `MemoryPartition` turns each fence into a havoc of that partition. Writes inside `revertBlocks` remain precise. Patch: `fix-recommendations/fix1-revert-partition-havoc.patch`.
 - **Fix 2** (`optimizer/RevertStringsOptimizer.kt`, replacing lines 80-82): the consolidated block havocs memory and a fresh size variable, then reverts with `revert(0, size)`. Patch: `fix-recommendations/fix2-consolidated-revert-havoc.patch`.
 
-`fix.patch` contains both (+50 / -2 lines). Code, alternatives and trade-offs are in [`fix-recommendations/README.md`](fix-recommendations/README.md).
+`fix.patch` contains both (+50 / -2 lines).
 
 ## Results
 
@@ -110,7 +112,7 @@ Principle: revert data the prover does not track is made **unconstrained** inste
 | `Forwarder57` | FAIL | FAIL | OK | OK |
 | All controls | OK | OK | OK | OK |
 
-- With both fixes, the `*_correct` rules of the affected cases return counterexamples instead of being verified. This is expected: the revert data is now unconstrained.
+- With both patches, the `*_correct` rules of the affected cases return counterexamples instead of being verified. This is the precision cost of the havoc approach: the revert data is now unconstrained.
 - `RevertData.conf` uses `loop_iter: 3` and `optimistic_loop: true` (needed for the OpenZeppelin 5.7.0 copy loop). `Forwarder51`, `Requirer` and `Rejecter` were also run without these options on the cloud and failed the same way, and every affected rule becomes satisfiable with the fix under the same options, so loop handling does not explain the failures.
 - Prover unit tests run with both fixes: `analysis.PointsToTest*` and `optimizer.*` pass (21 tests). `analysis.icfg.BasicCallResolutionTest` fails 83/83 identically with and without the fix because its Solidity fixtures are not available in the test environment. The full test suite was not run.
 

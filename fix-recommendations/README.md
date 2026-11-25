@@ -1,6 +1,10 @@
-# Fix recommendations
+# Fix ideas
 
-In specific patterns (revert data written before a branch, or revert data whose encoding spans several blocks), Certora Prover 8.20.3 models revert data that callers can observe as zeros or as empty. Two independent optimizations cause this, and each needs its own fix. Both fixes follow one principle: **when the prover does not know the revert data, it must treat it as "could be anything", never as "zero" or "empty".** Treating unknown data as zero hides real executions (unsound). Treating it as arbitrary can only add counterexamples (sound).
+In specific patterns (revert data written before a branch, or revert data whose encoding spans several blocks), Certora Prover 8.20.3 models revert data that callers can observe as zeros or as empty. Two independent optimizations cause this, and each needs its own fix.
+
+The patches below are **ideas, used to confirm each cause**, not proposed final fixes. They trade precision for soundness: rules that check exact revert content get counterexamples. The more precise alternatives under [Trade-offs and alternatives](#trade-offs-and-alternatives) may be preferable, especially tracking revert blocks in the points-to analysis for cause 1.
+
+Both patches follow one principle: **when the prover does not know the revert data, it must treat it as "could be anything", never as "zero" or "empty".** Treating unknown data as zero hides real executions (unsound). Treating it as arbitrary can only add counterexamples (sound).
 
 | | Fix 1 | Fix 2 |
 |---|---|---|
@@ -16,7 +20,7 @@ Plain-Solidity patterns (OpenZeppelin 5.1.0 `Address.functionCall`, `require(con
 
 **Bug.** The points-to analysis skips code that is about to revert. Every memory access in those "revert blocks", and the `REVERT` itself, is put in one synthetic region (`revertSet`). Data written before the revert blocks (for example before an `if`) lives in another region, so the `REVERT` reads the region's initial all-zero state.
 
-**Proposal.** When the revert region is used, reset it to arbitrary contents (a havoc) on every control-flow edge that enters the revert blocks. This reuses the existing partition-fence mechanism. Writes made inside the revert blocks stay exact; data written before them becomes unconstrained instead of zero.
+**Idea.** When the revert region is used, reset it to arbitrary contents (a havoc) on every control-flow edge that enters the revert blocks. This reuses the existing partition-fence mechanism. Writes made inside the revert blocks stay exact; data written before them becomes unconstrained instead of zero.
 
 ```kotlin
 // optimizer/OptimizeBasedOnPointsToAnalysis.kt, in groupMemoryAccess, after partitionAt is defined
@@ -41,7 +45,7 @@ if (revertPartitionUsed) {
 
 **Bug.** `RevertStringsOptimizer` replaces any multi-block region that can only end in a revert (string encoding, error forwarding with a length check) with a single `revert(0, 0)`. That deletes the revert data. The pass is always on outside equivalence checking, and its call site already notes it causes "spurious mismatches in revert reasons".
 
-**Proposal.** Keep the optimization, which saves solver work, but make the replacement revert with arbitrary memory and an arbitrary size.
+**Idea.** Keep the optimization, which saves solver work, but make the replacement revert with arbitrary memory and an arbitrary size.
 
 ```kotlin
 // optimizer/RevertStringsOptimizer.kt, replacing the revert(0, 0) construction
@@ -71,11 +75,11 @@ Local builds of 8.20.3 (the unpatched build matches the cloud prover exactly), r
 | OZ 5.7.0 (inner call unresolved) | bug | bug | OK | OK |
 | Controls (copy-then-revert, literal message, value error) | OK | OK | OK | OK |
 
-Nearby prover unit tests (`analysis.PointsToTest*`, `optimizer.*`) pass with both fixes. The full suite was not run.
+Nearby prover unit tests (`analysis.PointsToTest*`, `optimizer.*`) pass with both patches. The full suite was not run.
 
 ## Trade-offs and alternatives
 
-- **Cost of the proposed fixes:** rules that assert exact revert content may now get counterexamples where the data could not be tracked. That is correct (sound) but less precise.
+- **Cost of these patches:** rules that assert exact revert content may now get counterexamples where the data could not be tracked. That is correct (sound) but less precise.
 - **Alternative to fix 1, simplest and safest:** if a revert block reads memory written outside the revert blocks, skip memory splitting for that function (fall back to one memory). Correct and precise, but slower on every such function.
 - **Alternative to fix 1, most precise:** stop skipping revert blocks in the points-to analysis and give the `REVERT` the real region of its pointer, as `RETURN` already gets (`groupMemoryAccess`, the `ReturnCmd` case). This keeps exact revert data but is the largest change.
 - **Alternative to fix 2:** only consolidate when no caller in the scene inspects revert data, or disable the pass, as equivalence checking already does.
