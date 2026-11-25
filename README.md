@@ -4,10 +4,10 @@ In specific code patterns, Certora Prover 8.20.3 models the revert data of a fai
 
 Affected patterns:
 
-1. Revert data **written to memory before a branch** (`if`, `require`, `? :`) and read by a `REVERT` after it. The length is correct; the content is zeros (cause 1).
+1. Revert data **written to allocated memory** (at the free memory pointer, for example by `abi.encodePacked` or `mstore(mload(0x40), ...)`) **before a branch** (`if`, `require`, `? :`), and read by a `REVERT` after it. The length is correct; the content is zeros (cause 1).
 2. Revert data whose **encoding spans several basic blocks**: computed `string` messages, custom errors with `bytes` or `string` arguments, and forwarding another call's revert data with a length check. The data is empty (cause 2). No branch between the write and the revert is needed.
 
-Not affected: literal messages (`require(ok, "BAD")`), value-only custom errors (`revert E(x)`), data written in the same basic block as the `REVERT`, and rules about *whether* a call reverts.
+Not affected: literal messages (`require(ok, "BAD")`), value-only custom errors (`revert E(x)`), data written in the same basic block as the `REVERT`, and rules about *whether* a call reverts. Data written to the scratch area at address 0 before a branch is also modelled correctly (`Callee` mode 7); the reason is not identified, see cause 1.
 
 This repository contains minimal reproductions with controls, the location of both causes in the prover source, and two small patches that confirm each cause on a local build. The patches are fix ideas, not proposed final fixes.
 
@@ -65,9 +65,12 @@ Paths are under `src/main/kotlin/` at commit `4ef546d`.
 | `Callee` mode 5 (lines 36-42) | `mstore` at the free memory pointer, then the ternary, then `revert(p, len)` | FAIL |
 | `Callee` mode 6 (lines 43-47) | `abi.encodePacked(word)`, then an unrelated `if`, then `revert(..., 32)` with a constant size | FAIL |
 | `ManualBubble` (`src/Targets.sol:72`) | `(ok, rd) = inner.call(...)`, then `if (!ok) revert(add(rd, 32), mload(rd))` | FAIL |
-| Controls: `Callee` modes 1-4, 7 | no branch, branch before the write, write in the revert block, scratch space | OK |
+| Controls: `Callee` modes 1-4 | no branch, branch before the write, write in the revert block | OK |
+| `Callee` mode 7 (lines 48-54) | `mstore(0, word)` (scratch area), then the ternary, then `revert(0, len)` | OK, not explained |
 
 Mode 6 shows the size is irrelevant; mode 4 shows a symbolic size alone is fine.
+
+**Open point, mode 7.** Mode 7 has the same shape as mode 5 but writes to the scratch area at address 0 instead of allocated memory, and it is modelled correctly. In `groupMemoryAccess`, that write is assigned to a separate `scratchSlotSpace` set (line 1028) and the `REVERT` still reads `revertSet`, so the partitioning logic alone would predict the same failure. Another part of the pipeline preserves the data; we have not identified which. The rule above is therefore stated for allocated memory only.
 
 ## Cause 2: multi-block revert code is replaced by `revert(0, 0)`
 

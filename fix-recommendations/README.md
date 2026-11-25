@@ -1,6 +1,6 @@
 # Fix ideas
 
-In specific patterns (revert data written before a branch, or revert data whose encoding spans several blocks), Certora Prover 8.20.3 models revert data that callers can observe as zeros or as empty. Two independent optimizations cause this, and each needs its own fix.
+In specific patterns (revert data written to allocated memory before a branch, or revert data whose encoding spans several blocks), Certora Prover 8.20.3 models revert data that callers can observe as zeros or as empty. Two independent optimizations cause this, and each needs its own fix.
 
 The patches below are **ideas, used to confirm each cause**, not proposed final fixes. They trade precision for soundness: rules that check exact revert content get counterexamples. The more precise alternatives under [Trade-offs and alternatives](#trade-offs-and-alternatives) may be preferable, especially tracking revert blocks in the points-to analysis for cause 1.
 
@@ -18,7 +18,7 @@ Plain-Solidity patterns (OpenZeppelin 5.1.0 `Address.functionCall`, `require(con
 
 ## Fix 1: havoc the revert memory region on entry
 
-**Bug.** The points-to analysis skips code that is about to revert. Every memory access in those "revert blocks", and the `REVERT` itself, is put in one synthetic region (`revertSet`). Data written before the revert blocks (for example before an `if`) lives in another region, so the `REVERT` reads the region's initial all-zero state.
+**Bug.** The points-to analysis skips code that is about to revert. Every memory access in those "revert blocks", and the `REVERT` itself, is put in one synthetic region (`revertSet`). Data written to allocated memory before the revert blocks (for example before an `if`) lives in the region of its object, so the `REVERT` reads the region's initial all-zero state.
 
 **Idea.** When the revert region is used, reset it to arbitrary contents (a havoc) on every control-flow edge that enters the revert blocks. This reuses the existing partition-fence mechanism. Writes made inside the revert blocks stay exact; data written before them becomes unconstrained instead of zero.
 
