@@ -30,6 +30,8 @@ This issue was found while verifying that pattern. The rule "a queued transactio
 
 ## The failing experiment
 
+`Callee` is a stand-in for the attacker's signer: it always reverts with data taken from its storage, which the prover may choose freely. The test asks whether a caller that ignores the success flag can receive that data. On the EVM it always can, so if the prover says it cannot, the prover has lost the revert data and would wrongly verify a contract exposed to the Zodiac attack. Its storage variable `mode` (0-7) selects how the data is written before the revert. The modes are used to find which code shape triggers the bug.
+
 The smallest reproduction is `Callee` mode 0 in `src/BranchProbe.sol`, which has the shape of the original signer mock, and `Caller.probe()`, which mirrors the Zodiac check:
 
 ```solidity
