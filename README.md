@@ -1,5 +1,7 @@
 # Certora Prover false negative: revert data modelled as zeros or empty
 
+> **Fixed in Certora Prover 8.22.0** (December 15, 2026), in commit [`7fcd0fdd`](https://github.com/Certora/CertoraProver/commit/7fcd0fdd), and credited in the [release notes](https://github.com/Certora/CertoraProver/releases/tag/8.22.0). The rest of this document describes the behaviour of version 8.20.3.
+
 In specific code patterns, Certora Prover 8.20.3 models the revert data of a failed call as all zeros or as empty, while on the EVM the caller receives the real data. A rule that depends on the **content** of that revert data can then be reported as verified when it is violated, with no warning.
 
 Affected patterns:
